@@ -2,6 +2,8 @@ import redis
 import json
 from threading import Lock
 from kafka import KafkaProducer, KafkaConsumer
+import socket
+from threading import Thread
 
 
 
@@ -112,3 +114,57 @@ class ClusterPublisher:
             self.producer.send(
                 f'cluster_{self.cluster_id}', value=message.value)
             self.producer.flush()
+
+
+class Subscriber:
+    def __init__(self, subscriber_id):
+        self.subscriber_id = subscriber_id
+        client_registry.add_subscriber(subscriber_id)
+        self.socket_server_thread = Thread(target=self.run_socket_server)
+        self.socket_server_thread.start()
+
+        self.cluster_id = subscriber_registry.get_least_loaded_cluster()
+        if self.cluster_id is None:
+            raise Exception("No cluster available with subscriber capacity.")
+        if not subscriber_registry.register(self.cluster_id):
+            raise Exception(f"Subscriber limit reached for cluster_{self.cluster_id}.")
+        self.consumer = KafkaConsumer(
+            f'cluster_{self.cluster_id}',
+            bootstrap_servers=['localhost:9092'],
+            value_deserializer=lambda x: json.loads(x.decode('utf-8'))
+        )
+
+        print(f"Subscriber {self.subscriber_id} assigned to cluster_{self.cluster_id}")
+        self.clients = []
+
+        try:
+            self.send_updates()
+        finally:
+            subscriber_registry.unregister(self.cluster_id)
+
+    def send_updates(self):
+        for message in self.consumer:
+            data = json.dumps(message.value, ensure_ascii=False).encode('utf-8')
+            with self.clients_lock:
+                for client in self.clients:
+                    try:
+                        client.sendall(data)
+                    except Exception as e:
+                        print(f"Error sending data to client: {e}")
+                        self.clients.remove(client)
+
+    def run_socket_server(self):
+        server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        server_socket.bind(('127.0.0.1', 6000 + self.subscriber_id))
+        server_socket.listen(5)
+
+        print(f"Subscriber {self.subscriber_id} socket server running on port {6000 + self.subscriber_id}")
+
+        self.clients = []
+        self.clients_lock = Lock()
+
+        while True:
+            client_socket, addr = server_socket.accept()
+            with self.clients_lock:
+                self.clients.append(client_socket)
+            print(f"New client connected: {addr}")
