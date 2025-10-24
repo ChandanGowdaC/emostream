@@ -21,15 +21,12 @@ def receive_kafka_messages():
 send_thread = threading.Thread(target=send_emoji, daemon=True)
 receive_thread = threading.Thread(target=receive_kafka_messages, daemon=True)
 
-# Start both threads
 send_thread.start()
 receive_thread.start()
 
-# Join threads to keep the main program running
 try:
     while True:
         time.sleep(1)
 except KeyboardInterrupt:
     print(f"\n Exiting Gracefully from subscriber {subscriber_id}")
     m.client_registry.unregister(subscriber_id)
-
