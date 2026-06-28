@@ -1,66 +1,136 @@
-# emostream-concurrent-emoji-broadcast-over-event-driven-architecture
+# EmoStream
 
+EmoStream is a small event-driven streaming demo built with Flask, Kafka, Spark, Redis, and Python sockets. Clients post emoji events to an HTTP ingest service, Spark aggregates them in short windows, and the reduced stream is fanned out through cluster publishers and subscribers to connected socket clients.
 
-The project implements emostream, collecting incoming stream in a server then aggregating it in spark then forwarding the reduced emoji stream to the main_publisher which further forwards it to  cluster using pubsub model  which inturn forwards it to subscriber(each subscriber has a port), subscriber sends data to clients through sockets.
-load balancing is implemented to distribute incoming clients across clusters 
+## Architecture
 
-Steps to run:
+```text
+client.py -> Flask ingest server -> Kafka topic: emoji
+          -> Spark streaming job -> Kafka topic: aggregated_emoji
+          -> Main publisher -> Kafka topic: main
+          -> Cluster publishers -> Kafka topics: cluster_1, cluster_2
+          -> Subscribers -> TCP sockets on ports 6001-6004
+          -> Connected clients print scaled emoji output
+```
 
-1st terminal
-**redis-server --port 6380**
-![WhatsApp Image 2024-11-19 at 23 20 10_a675f1da](https://github.com/user-attachments/assets/6cfb25b2-7dfb-4939-b41f-f0de6f1ac0f7)
+## Project Files
 
-2nd terminal
-**server.py**
-![WhatsApp Image 2024-11-19 at 23 20 49_a103f514](https://github.com/user-attachments/assets/f4a95018-68cc-4ef8-9fd7-07d4a62863e8)
+- `server.py`: Flask API that accepts `POST /` requests and publishes emoji events to Kafka.
+- `spark.py`: Spark Structured Streaming job that reads raw emoji events, aggregates them in 2-second windows, and writes scaled results back to Kafka.
+- `main_publisher.py`: Forwards aggregated messages from `aggregated_emoji` to the `main` topic.
+- `cluster1.py`, `cluster2.py`: Consume from `main` and broadcast into cluster-specific Kafka topics.
+- `subscriber1.py` to `subscriber4.py`: Start subscriber processes that consume a cluster topic and expose a socket server.
+- `client.py`: Sends sample emoji events and listens to one subscriber socket for updates.
+- `module.py`: Shared runtime logic for registries, publishers, subscribers, and client assignment.
 
-3rd terminal
-**main_publisher.py**
-![WhatsApp Image 2024-11-19 at 23 23 08_f41fb46c](https://github.com/user-attachments/assets/c0c7e743-4bd3-46c6-ba7e-d2106d0d99fa)
+## How It Works
 
-4th terminal
-**cluster1.py**
-![WhatsApp Image 2024-11-19 at 23 23 26_44e45503](https://github.com/user-attachments/assets/656c7f11-e3e5-46f6-810e-8ab217763a4f)
+1. `client.py` sends emoji payloads to `http://127.0.0.1:5000/`.
+2. `server.py` writes each payload to the Kafka topic `emoji`.
+3. `spark.py` reads `emoji`, groups events by `emoji_type` in 2-second windows, and emits scaled counts to `aggregated_emoji`.
+4. `main_publisher.py` forwards those results to the `main` topic.
+5. Each cluster publisher reads from `main` and republishes to `cluster_1` or `cluster_2`.
+6. Subscribers attach to the least-loaded cluster, then expose TCP sockets on ports `6001` through `6004`.
+7. Clients connect to an available subscriber and print the broadcast emoji stream.
 
-5th terminal
-**cluster2.py**
-![WhatsApp Image 2024-11-19 at 23 23 47_c16dd846](https://github.com/user-attachments/assets/c8e37f17-75e2-418b-8ca5-7b48fc8fb777)
+## Load Balancing Behavior
 
-6th terminal
-**subscriber1.py**
-![WhatsApp Image 2024-11-19 at 23 24 11_00ba9193](https://github.com/user-attachments/assets/8360f2a2-ca98-4c95-9b26-f975a31b61c6)
+- Cluster assignment is tracked in Redis by `SubscriberRegistry`.
+- Client assignment is tracked in Redis by `ClientRegistry`.
+- Each cluster allows up to `2` subscribers.
+- Each subscriber allows up to `2` clients.
+- Socket ports are fixed:
+  - Subscriber 1: `6001`
+  - Subscriber 2: `6002`
+  - Subscriber 3: `6003`
+  - Subscriber 4: `6004`
 
-7th terminal
-**subscriber2.py**
-![WhatsApp Image 2024-11-19 at 23 24 29_7ec258a1](https://github.com/user-attachments/assets/80fc5e17-e331-4563-89a3-408c1016c041)
+## Prerequisites
 
-8th terminal
-**subscriber3.py**
-![WhatsApp Image 2024-11-19 at 23 24 47_705a78f2](https://github.com/user-attachments/assets/e6639d3f-5844-4ab8-823c-60107860dcee)
+- Python 3
+- Apache Kafka running on `localhost:9092`
+- Apache Spark with PySpark
+- Redis running on `localhost:6383`
 
-9th terminal
-**subscriber4.py**
-![WhatsApp Image 2024-11-19 at 23 25 04_f4eca15e](https://github.com/user-attachments/assets/9146c7a3-1226-4f76-aac6-b3ed59858a2f)
+Install the Python packages used by the project:
 
-10th terminal
-**spark.py**
-![WhatsApp Image 2024-11-19 at 23 21 14_b4ae5feb](https://github.com/user-attachments/assets/ac1f2a9e-8319-41e0-bf38-a189f91d52c3)
+```bash
+pip install flask kafka-python redis requests pyspark
+```
 
-11th terminal onwards
-**client.py**
+## Startup Order
 
+Open separate terminals and start the services in this order.
 
-**first client**
-![WhatsApp Image 2024-11-19 at 23 26 12_c049afce](https://github.com/user-attachments/assets/36567f60-0c48-450e-b684-9850c5d53aa0)
+1. Start Redis on the port used by the code:
 
+```bash
+redis-server --port 6383
+```
 
-**second client**
-![WhatsApp Image 2024-11-19 at 23 26 41_f6d00eac](https://github.com/user-attachments/assets/87d98293-7e11-4dfc-a4ea-164c70e6015b)
+2. Start Kafka and make sure the broker is reachable at `localhost:9092`.
 
+3. Start the HTTP ingest server:
 
-**graceful exit**
-![WhatsApp Image 2024-11-19 at 23 25 41_94a87e3c](https://github.com/user-attachments/assets/dc724409-7b11-4d57-b263-cd951cf2d7cf)
+```bash
+python server.py
+```
 
+4. Start the Spark streaming job:
 
-**thrid client after one exits**
-![WhatsApp Image 2024-11-19 at 23 26 59_52f9b131](https://github.com/user-attachments/assets/dd2cf5cb-6309-4815-bfab-913abaa69c83)
+```bash
+python spark.py
+```
+
+5. Start the main publisher:
+
+```bash
+python main_publisher.py
+```
+
+6. Start both cluster publishers:
+
+```bash
+python cluster1.py
+python cluster2.py
+```
+
+7. Start subscriber processes:
+
+```bash
+python subscriber1.py
+python subscriber2.py
+python subscriber3.py
+python subscriber4.py
+```
+
+8. Start one or more sample clients:
+
+```bash
+python client.py
+```
+
+## Example Event Payload
+
+The ingest server expects JSON in this shape:
+
+```json
+{
+  "emoji_type": "😀",
+  "timestamp": "2025-07-08T10:12:00"
+}
+```
+
+## Notes
+
+- `client.py` both sends sample traffic and listens for socket output.
+- The Spark job uses a checkpoint directory at `./output/check_point`.
+- The current code assumes local development and hardcodes hostnames and ports.
+- `server.py` imports `datetime` but does not use it.
+- `module.py` still contains a docstring on `receive_updates`; I left it as code documentation rather than changing behavior.
+
+## Troubleshooting
+
+- If subscribers fail to attach, confirm Redis is running on port `6383`.
+- If no output appears in the client, check that Kafka, Spark, the main publisher, both cluster publishers, and at least one subscriber are all running.
+- If clients report that all subscribers are busy, start more subscriber processes or disconnect an existing client.
